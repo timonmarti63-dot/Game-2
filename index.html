@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Kingdom Defense – Gates & Towers (Prototyp 1)</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #1b1f27;
+    font-family: 'Trebuchet MS', Verdana, sans-serif;
+    color: #f1e9d2;
+    overflow: hidden;
+    touch-action: manipulation;
+  }
+  #game-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    width: 100%;
+  }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    max-width: 840px;
+    padding: 6px 12px;
+    background: linear-gradient(#2c2418, #1a150d);
+    border-bottom: 3px solid #6b4f27;
+    font-size: 15px;
+    font-weight: bold;
+  }
+  #hud span { margin: 0 8px; white-space: nowrap; }
+  #gold-stat { color: #ffd75e; }
+  #hp-stat { color: #ff6b6b; }
+  #wave-stat { color: #8fd6ff; }
+  #canvas-holder {
+    position: relative;
+    width: 100%;
+    max-width: 840px;
+    line-height: 0;
+  }
+  canvas {
+    width: 100%;
+    height: auto;
+    display: block;
+    background: #4c7a3f;
+    cursor: pointer;
+  }
+  #overlay-msg {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 10, 15, 0.82);
+    text-align: center;
+    padding: 20px;
+  }
+  #overlay-msg h1 { margin: 0 0 10px; font-size: 32px; }
+  #overlay-msg button, #wave-btn {
+    background: #d9a441;
+    border: none;
+    color: #2a1c05;
+    font-weight: bold;
+    padding: 10px 22px;
+    border-radius: 8px;
+    font-size: 16px;
+    margin-top: 10px;
+    cursor: pointer;
+  }
+  #build-bar {
+    width: 100%;
+    max-width: 840px;
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+    background: linear-gradient(#2c2418, #1a150d);
+    border-top: 3px solid #6b4f27;
+    align-items: center;
+  }
+  .build-btn {
+    flex: 1;
+    background: #33291a;
+    border: 2px solid #6b4f27;
+    border-radius: 8px;
+    color: #f1e9d2;
+    padding: 8px 4px;
+    font-size: 12px;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+  }
+  .build-btn.selected {
+    background: #6b4f27;
+    border-color: #ffd75e;
+  }
+  .build-btn .name { display: block; font-weight: bold; margin-bottom: 2px; }
+  .build-btn .cost { color: #ffd75e; }
+  #wave-btn {
+    flex-shrink: 0;
+    margin: 0;
+  }
+  #wave-btn:disabled {
+    background: #555;
+    color: #999;
+    cursor: default;
+  }
+  #hint {
+    max-width: 840px;
+    width: 100%;
+    text-align: center;
+    font-size: 11px;
+    color: #a99b7a;
+    padding: 2px 0 6px;
+  }
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <div id="hud">
+    <span id="gold-stat">Gold: 100</span>
+    <span id="hp-stat">Burg-HP: 100</span>
+    <span id="wave-stat">Welle: 0 / 10</span>
+  </div>
+  <div id="canvas-holder">
+    <canvas id="game" width="840" height="480"></canvas>
+    <div id="overlay-msg">
+      <h1 id="overlay-title">Game Over</h1>
+      <p id="overlay-sub"></p>
+      <button id="overlay-restart">Neu starten</button>
+    </div>
+  </div>
+  <div id="hint">Baumodus wählen, dann auf ein passendes Feld tippen. Grüne Felder = Türme, braune Felder auf dem Weg = Torbögen.</div>
+  <div id="build-bar">
+    <div class="build-btn" data-type="archer">
+      <span class="name">🏹 Turm</span>
+      <span class="cost">50 Gold</span>
+    </div>
+    <div class="build-btn" data-type="gate">
+      <span class="name">🚧 Torbogen</span>
+      <span class="cost">30 Gold</span>
+    </div>
+    <button id="wave-btn">Welle starten</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var COLS = 14, ROWS = 8, CELL = 60;
+
+  // Grid path (col, row) from spawn to castle.
+  var PATH_CELLS = [
+    [0,4],[1,4],[2,4],[3,4],[4,4],
+    [4,3],[4,2],[4,1],
+    [5,1],[6,1],[7,1],[8,1],[9,1],
+    [9,2],[9,3],[9,4],[9,5],[9,6],
+    [10,6],[11,6],[12,6],[13,6]
+  ];
+  var pathKey = function (c, r) { return c + "," + r; };
+  var pathSet = {};
+  PATH_CELLS.forEach(function (p) { pathSet[pathKey(p[0], p[1])] = true; });
+
+  var waypoints = PATH_CELLS.map(function (p) {
+    return { x: p[0] * CELL + CELL / 2, y: p[1] * CELL + CELL / 2 };
+  });
+  var castlePos = waypoints[waypoints.length - 1];
+
+  function cellCenter(c, r) { return { x: c * CELL + CELL / 2, y: r * CELL + CELL / 2 }; }
+
+  // Buildable tower spots: non-path cells orthogonally adjacent to the path.
+  var towerSpots = {};
+  PATH_CELLS.forEach(function (p) {
+    [[1,0],[-1,0],[0,1],[0,-1]].forEach(function (d) {
+      var c = p[0] + d[0], r = p[1] + d[1];
+      if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return;
+      if (pathSet[pathKey(c, r)]) return;
+      towerSpots[pathKey(c, r)] = true;
+    });
+  });
+
+  var TOWER_TYPES = {
+    archer: { cost: 50, range: 130, damage: 12, fireRate: 1.6, color: "#c98b3a", label: "Bogenschütze" }
+  };
+  var GATE_COST = 30;
+  var GATE_HP = 90;
+
+  var ENEMY_TYPES = {
+    knight: { hp: 50, speed: 55, reward: 10, dmgToGate: 14, dmgToCastle: 8, color: "#9fb4d1", radius: 12, label: "Ritter" },
+    barbarian: { hp: 25, speed: 100, reward: 6, dmgToGate: 8, dmgToCastle: 5, color: "#d16b6b", radius: 10, label: "Barbar" }
+  };
+
+  var state = {
+    gold: 100,
+    castleHp: 100,
+    castleMaxHp: 100,
+    wave: 0,
+    maxWaves: 10,
+    running: false,
+    gameOver: false,
+    victory: false,
+    buildMode: null,
+    towers: [],
+    gates: {},
+    enemies: [],
+    effects: [],
+    spawnQueue: [],
+    spawnTimer: 0,
+    waveActive: false
+  };
+
+  function gridFromPixel(x, y) {
+    return { c: Math.floor(x / CELL), r: Math.floor(y / CELL) };
+  }
+
+  function isTowerAt(c, r) {
+    return state.towers.some(function (t) { return t.c === c && t.r === r; });
+  }
+
+  function updateHud() {
+    document.getElementById("gold-stat").textContent = "Gold: " + state.gold;
+    document.getElementById("hp-stat").textContent = "Burg-HP: " + Math.max(0, Math.round(state.castleHp));
+    document.getElementById("wave-stat").textContent = "Welle: " + state.wave + " / " + state.maxWaves;
+  }
+
+  // --- Build UI ---
+  var buildButtons = document.querySelectorAll(".build-btn");
+  buildButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var type = btn.getAttribute("data-type");
+      if (state.buildMode === type) {
+        state.buildMode = null;
+      } else {
+        state.buildMode = type;
+      }
+      buildButtons.forEach(function (b) {
+        b.classList.toggle("selected", b.getAttribute("data-type") === state.buildMode);
+      });
+    });
+  });
+
+  function canvasPointFromEvent(evt) {
+    var rect = canvas.getBoundingClientRect();
+    var clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+    var clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+    var scaleX = canvas.width / rect.width;
+    var scaleY = canvas.height / rect.height;
+    return { x: (clientX - rect.left) * scaleX, y: (clientY - rect.top) * scaleY };
+  }
+
+  canvas.addEventListener("click", function (evt) {
+    if (state.gameOver || state.victory) return;
+    if (!state.buildMode) return;
+    var pt = canvasPointFromEvent(evt);
+    var g = gridFromPixel(pt.x, pt.y);
+    var key = pathKey(g.c, g.r);
+
+    if (state.buildMode === "archer") {
+      if (!towerSpots[key]) return;
+      if (isTowerAt(g.c, g.r)) return;
+      var def = TOWER_TYPES.archer;
+      if (state.gold < def.cost) return;
+      state.gold -= def.cost;
+      var center = cellCenter(g.c, g.r);
+      state.towers.push({
+        c: g.c, r: g.r, x: center.x, y: center.y,
+        range: def.range, damage: def.damage, fireRate: def.fireRate,
+        cooldown: 0, color: def.color
+      });
+    } else if (state.buildMode === "gate") {
+      if (!pathSet[key]) return;
+      if (g.c === PATH_CELLS[0][0] && g.r === PATH_CELLS[0][1]) return;
+      if (g.c === castleCell()[0] && g.r === castleCell()[1]) return;
+      if (state.gates[key]) return;
+      if (state.gold < GATE_COST) return;
+      state.gold -= GATE_COST;
+      var gc = cellCenter(g.c, g.r);
+      state.gates[key] = { c: g.c, r: g.r, x: gc.x, y: gc.y, hp: GATE_HP, maxHp: GATE_HP };
+    }
+    updateHud();
+  });
+
+  function castleCell() { return PATH_CELLS[PATH_CELLS.length - 1]; }
+
+  // --- Waves ---
+  function buildWaveQueue(waveNum) {
+    var queue = [];
+    var knightCount = 3 + Math.floor(waveNum * 1.2);
+    var barbCount = Math.floor(waveNum * 1.5);
+    for (var i = 0; i < knightCount; i++) queue.push("knight");
+    for (var j = 0; j < barbCount; j++) queue.push("barbarian");
+    // simple shuffle for variety
+    for (var k = queue.length - 1; k > 0; k--) {
+      var idx = Math.floor(Math.random() * (k + 1));
+      var tmp = queue[k]; queue[k] = queue[idx]; queue[idx] = tmp;
+    }
+    return queue;
+  }
+
+  var waveBtn = document.getElementById("wave-btn");
+  waveBtn.addEventListener("click", function () {
+    if (state.waveActive || state.gameOver || state.victory) return;
+    if (state.wave >= state.maxWaves) return;
+    state.wave++;
+    state.spawnQueue = buildWaveQueue(state.wave);
+    state.spawnTimer = 0;
+    state.waveActive = true;
+    waveBtn.disabled = true;
+    updateHud();
+  });
+
+  function spawnEnemy(typeKey) {
+    var def = ENEMY_TYPES[typeKey];
+    state.enemies.push({
+      type: typeKey,
+      hp: def.hp,
+      maxHp: def.hp,
+      speed: def.speed,
+      reward: def.reward,
+      dmgToGate: def.dmgToGate,
+      dmgToCastle: def.dmgToCastle,
+      color: def.color,
+      radius: def.radius,
+      wpIndex: 0,
+      x: waypoints[0].x,
+      y: waypoints[0].y,
+      attacking: null
+    });
+  }
+
+  // --- Update loop ---
+  var lastTime = null;
+  function update(dt) {
+    if (state.gameOver || state.victory) return;
+
+    // spawn queue
+    if (state.spawnQueue.length > 0) {
+      state.spawnTimer -= dt;
+      if (state.spawnTimer <= 0) {
+        spawnEnemy(state.spawnQueue.shift());
+        state.spawnTimer = 0.8;
+      }
+    } else if (state.waveActive && state.enemies.length === 0) {
+      state.waveActive = false;
+      waveBtn.disabled = false;
+      if (state.wave >= state.maxWaves) {
+        state.victory = true;
+        showOverlay(true);
+      }
+    }
+
+    // enemies
+    for (var i = state.enemies.length - 1; i >= 0; i--) {
+      var e = state.enemies[i];
+
+      if (e.attacking) {
+        var gate = e.attacking;
+        gate.hp -= e.dmgToGate * dt;
+        if (gate.hp <= 0) {
+          delete state.gates[pathKey(gate.c, gate.r)];
+          e.attacking = null;
+        }
+        continue;
+      }
+
+      var target = waypoints[e.wpIndex + 1];
+      if (!target) {
+        state.castleHp -= e.dmgToCastle;
+        state.enemies.splice(i, 1);
+        if (state.castleHp <= 0) {
+          state.castleHp = 0;
+          state.gameOver = true;
+          showOverlay(false);
+        }
+        updateHud();
+        continue;
+      }
+
+      var dx = target.x - e.x, dy = target.y - e.y;
+      var dist = Math.sqrt(dx * dx + dy * dy);
+      var step = e.speed * dt;
+
+      if (step >= dist) {
+        e.x = target.x; e.y = target.y;
+        e.wpIndex++;
+        var nextCell = PATH_CELLS[e.wpIndex];
+        if (nextCell) {
+          var gateHere = state.gates[pathKey(nextCell[0], nextCell[1])];
+          if (gateHere) e.attacking = gateHere;
+        }
+      } else {
+        e.x += (dx / dist) * step;
+        e.y += (dy / dist) * step;
+      }
+    }
+
+    // towers
+    state.towers.forEach(function (t) {
+      t.cooldown -= dt;
+      if (t.cooldown > 0) return;
+      var best = null, bestDist = Infinity;
+      state.enemies.forEach(function (e) {
+        var dx = e.x - t.x, dy = e.y - t.y;
+        var d = Math.sqrt(dx * dx + dy * dy);
+        if (d <= t.range && d < bestDist) { best = e; bestDist = d; }
+      });
+      if (best) {
+        best.hp -= t.damage;
+        t.cooldown = 1 / t.fireRate;
+        state.effects.push({ x1: t.x, y1: t.y, x2: best.x, y2: best.y, life: 0.12 });
+        if (best.hp <= 0) {
+          state.gold += best.reward;
+          var idx = state.enemies.indexOf(best);
+          if (idx >= 0) state.enemies.splice(idx, 1);
+          updateHud();
+        }
+      }
+    });
+
+    // effects
+    for (var j = state.effects.length - 1; j >= 0; j--) {
+      state.effects[j].life -= dt;
+      if (state.effects[j].life <= 0) state.effects.splice(j, 1);
+    }
+  }
+
+  // --- Drawing ---
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // grass background grid
+    for (var r = 0; r < ROWS; r++) {
+      for (var c = 0; c < COLS; c++) {
+        ctx.fillStyle = (c + r) % 2 === 0 ? "#4c7a3f" : "#487538";
+        ctx.fillRect(c * CELL, r * CELL, CELL, CELL);
+      }
+    }
+
+    // path
+    ctx.fillStyle = "#c9a877";
+    PATH_CELLS.forEach(function (p) {
+      ctx.fillRect(p[0] * CELL, p[1] * CELL, CELL, CELL);
+    });
+    ctx.strokeStyle = "#8a6b45";
+    PATH_CELLS.forEach(function (p) {
+      ctx.strokeRect(p[0] * CELL, p[1] * CELL, CELL, CELL);
+    });
+
+    // buildable tower spots (subtle highlight)
+    if (state.buildMode === "archer") {
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      Object.keys(towerSpots).forEach(function (key) {
+        var parts = key.split(",");
+        if (!isTowerAt(+parts[0], +parts[1])) {
+          ctx.fillRect(parts[0] * CELL, parts[1] * CELL, CELL, CELL);
+        }
+      });
+    }
+    if (state.buildMode === "gate") {
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      PATH_CELLS.slice(1, -1).forEach(function (p) {
+        if (!state.gates[pathKey(p[0], p[1])]) {
+          ctx.fillRect(p[0] * CELL, p[1] * CELL, CELL, CELL);
+        }
+      });
+    }
+
+    // spawn marker & castle
+    var spawn = waypoints[0];
+    ctx.fillStyle = "#333";
+    ctx.beginPath();
+    ctx.arc(spawn.x, spawn.y, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#7b4f9e";
+    ctx.fillRect(castlePos.x - 26, castlePos.y - 26, 52, 52);
+    ctx.strokeStyle = "#4a2d63";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(castlePos.x - 26, castlePos.y - 26, 52, 52);
+    ctx.fillStyle = "#f1e9d2";
+    ctx.font = "22px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("🏰", castlePos.x, castlePos.y + 8);
+
+    // gates
+    Object.keys(state.gates).forEach(function (key) {
+      var g = state.gates[key];
+      var pct = g.hp / g.maxHp;
+      ctx.fillStyle = "#6b4226";
+      ctx.fillRect(g.x - 22, g.y - 22, 44, 44);
+      ctx.strokeStyle = "#3a2214";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(g.x - 22, g.y - 22, 44, 44);
+      ctx.fillStyle = "#e5c07b";
+      ctx.font = "18px sans-serif";
+      ctx.fillText("🚧", g.x, g.y + 6);
+      // hp bar
+      ctx.fillStyle = "#000";
+      ctx.fillRect(g.x - 20, g.y - 30, 40, 5);
+      ctx.fillStyle = pct > 0.4 ? "#5ec26a" : "#e05c5c";
+      ctx.fillRect(g.x - 20, g.y - 30, 40 * pct, 5);
+    });
+
+    // towers
+    state.towers.forEach(function (t) {
+      ctx.fillStyle = "#3d2c17";
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = t.color;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.font = "16px sans-serif";
+      ctx.fillText("🏹", t.x, t.y + 5);
+    });
+
+    // effects (shots)
+    ctx.strokeStyle = "rgba(255, 240, 150, 0.9)";
+    ctx.lineWidth = 2;
+    state.effects.forEach(function (fx) {
+      ctx.beginPath();
+      ctx.moveTo(fx.x1, fx.y1);
+      ctx.lineTo(fx.x2, fx.y2);
+      ctx.stroke();
+    });
+
+    // enemies
+    state.enemies.forEach(function (e) {
+      ctx.fillStyle = e.color;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#222";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      var pct = Math.max(0, e.hp / e.maxHp);
+      ctx.fillStyle = "#000";
+      ctx.fillRect(e.x - 14, e.y - e.radius - 10, 28, 4);
+      ctx.fillStyle = pct > 0.4 ? "#5ec26a" : "#e05c5c";
+      ctx.fillRect(e.x - 14, e.y - e.radius - 10, 28 * pct, 4);
+    });
+  }
+
+  function loop(ts) {
+    if (lastTime === null) lastTime = ts;
+    var dt = Math.min((ts - lastTime) / 1000, 0.05);
+    lastTime = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // --- Overlay ---
+  var overlay = document.getElementById("overlay-msg");
+  var overlayTitle = document.getElementById("overlay-title");
+  var overlaySub = document.getElementById("overlay-sub");
+  function showOverlay(won) {
+    overlayTitle.textContent = won ? "Sieg!" : "Game Over";
+    overlaySub.textContent = won
+      ? "Die Burg hat alle " + state.maxWaves + " Wellen überstanden."
+      : "Die Burg wurde eingenommen. Versuch es erneut!";
+    overlay.style.display = "flex";
+  }
+  document.getElementById("overlay-restart").addEventListener("click", function () {
+    location.reload();
+  });
+
+  updateHud();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
